@@ -13,6 +13,10 @@ Each phase builds on the one before it. Times assume about 4–5 focused hours p
 
 Read the cheat sheet at the bottom of this file before Phase 1.
 
+**Repo layout rule:** `README.md`, `docs/` and `.gitignore` live at the repo root. **Everything else** (the uv project, `src/`, `scripts/`, `configs/`, `tests/`, `data/`, `results/`) lives under `code/`. All code paths in this plan (e.g. `data/reviews.duckdb`, `scripts/smoke_test.py`) are relative to `code/`, and every command is run from inside `code/` with `uv run ...`. The LaTeX paper (`report/`) is the one exception and sits at the root, next to `docs/`.
+
+**Environment (uv):** `code/pyproject.toml` lists the dependencies and `code/uv.lock` pins every version. `code/requirements.txt` is exported from the lock (`uv export --no-hashes --no-dev --no-emit-project -o requirements.txt`) so Colab can `pip install -r requirements.txt`. Re-export it whenever you `uv add` something.
+
 ---
 
 ## Phase 1: Set up the engine, the data and the two models (4–6 h)
@@ -20,13 +24,13 @@ Read the cheat sheet at the bottom of this file before Phase 1.
 **Goal:** SQL in DuckDB can call a sentiment model on a real review table.
 
 **Process**
-1. Create the repo and a virtual environment. Install `duckdb pyarrow transformers torch scikit-learn pandas pyyaml matplotlib`. Pin the versions in `requirements.txt`.
-2. Download one Amazon Reviews 2023 category file (`.jsonl.gz`) from the McAuley Lab data page (see `docs/REFERENCES.md`). Pick a small category.
+1. ✅ Create the uv project in `code/` (Python 3.12, `uv init --bare` + `uv add duckdb pyarrow transformers torch scikit-learn pandas pyyaml matplotlib`). Versions are pinned in `uv.lock` and exported to `requirements.txt` (duckdb 2.0.1, torch 2.15.0, transformers 5.24.0, pyarrow 26.0.1, pandas 3.1.1, scikit-learn 1.9.1).
+2. ✅ Download one Amazon Reviews 2023 category file: **`All_Beauty`** → `code/data/raw/All_Beauty.jsonl.gz` (94 MB, 701,528 reviews, 701,421 with non-empty text). URL: `https://mcauleylab.ucsd.edu/public_datasets/data/amazon_2023/raw/review_categories/All_Beauty.jsonl.gz`. The file has no `id` column (fields: `rating, title, text, images, asin, parent_asin, user_id, timestamp, helpful_vote, verified_purchase`), so `id` is generated with `row_number()`.
 3. `src/load_data.py`: read the file with DuckDB `read_json`. Keep `id, rating, title, text`. Drop empty texts. Take a **seeded** random sample of 100K rows. Save it as table `reviews` in `data/reviews.duckdb`.
 4. `src/models.py`: load both models with the Hugging Face `pipeline`, using `truncation=True` and `max_length=256`. Expose two functions: `predict_small(texts) -> (labels, confidences)` and `predict_large(texts) -> labels`.
 5. `scripts/smoke_test.py`: register the small model as a native UDF and run the query on 100 rows.
 
-**Setup required:** Python 3.10+, a GPU runtime (Colab: Runtime → change runtime type → T4), about 5 GB of disk for the data and models.
+**Setup required:** uv + Python 3.12 (`cd code && uv sync` recreates `.venv`), about 5 GB of disk for the data and models. Develop locally (Apple MPS or CPU works for the smoke test); use a GPU runtime for timed runs (Colab: Runtime → change runtime type → T4, then `pip install -r requirements.txt`).
 
 **Concepts to understand**
 - **DuckDB is in-process:** the database runs inside your Python program. There's no server, and `duckdb.connect("file.duckdb")` is the whole setup.
@@ -38,24 +42,29 @@ Read the cheat sheet at the bottom of this file before Phase 1.
 **Done when:** `smoke_test.py` prints 100 rows with model labels, and `reviews` has 100K rows.
 
 ```
-ml-predicates/
-├── README.md               # one-page project overview (problem, RQs, positioning)
-├── requirements.txt        # pinned Python dependencies so runs are reproducible
-├── .gitignore              # keeps data/, model caches, venv and large outputs out of git
+project/
+├── README.md                   # one-page project overview (problem, RQs, positioning)
+├── .gitignore                  # keeps code/data/, code/.venv, model caches and large outputs out of git
 ├── docs/
-│   ├── PLAN.md             # this file: phases, concepts and folder layout
-│   ├── REFERENCES.md       # papers, datasets, models and tool docs with links
+│   ├── PLAN.md                 # this file: phases, concepts and folder layout
+│   ├── REFERENCES.md           # papers, datasets, models and tool docs with links
 │   └── PROGRESS_CHECK_PROMPT.md  # prompt for Claude Code to audit progress and repo hygiene
-├── data/                   # (git-ignored) everything downloaded or generated
-│   ├── raw/                # original .jsonl.gz review file(s), never modified
-│   └── reviews.duckdb      # DuckDB database holding the 100K-row `reviews` table
-├── src/
-│   ├── __init__.py         # makes src importable as a package
-│   ├── config.py           # one place for paths, model names, N rows, seed, batch size
-│   ├── load_data.py        # raw file -> cleaned, seeded sample -> reviews.duckdb
-│   └── models.py           # loads the small/large models; predict_small / predict_large
-└── scripts/
-    └── smoke_test.py       # end-to-end check: SQL calls the model on 100 rows
+└── code/                       # all code + data; run everything from here with `uv run`
+    ├── pyproject.toml          # ✅ uv project: dependencies
+    ├── uv.lock                 # ✅ exact pinned versions (source of truth)
+    ├── requirements.txt        # ✅ exported from uv.lock, for Colab `pip install -r`
+    ├── .venv/                  # ✅ (git-ignored) uv virtual environment
+    ├── data/                   # (git-ignored) everything downloaded or generated
+    │   ├── raw/
+    │   │   └── All_Beauty.jsonl.gz   # ✅ original review file, never modified
+    │   └── reviews.duckdb      # DuckDB database holding the 100K-row `reviews` table
+    ├── src/
+    │   ├── __init__.py         # makes src importable as a package
+    │   ├── config.py           # one place for paths, model names, N rows, seed, batch size
+    │   ├── load_data.py        # raw file -> cleaned, seeded sample -> reviews.duckdb
+    │   └── models.py           # loads the small/large models; predict_small / predict_large
+    └── scripts/
+        └── smoke_test.py       # end-to-end check: SQL calls the model on 100 rows
 ```
 
 ---
@@ -83,26 +92,28 @@ ml-predicates/
 **Done when:** `reference.parquet` exists, and `runs.csv` has 3 baseline rows with F1 = 1.0 when the large model is the predicate.
 
 ```
-ml-predicates/
-├── README.md, requirements.txt, .gitignore, docs/     # (from Phase 1)
-├── configs/                      # [+] one YAML file per experiment, so runs are declared, not hard-coded
-│   └── baseline.yaml             # [+] naive plan: model on every row, row-at-a-time
-├── data/
-│   ├── raw/, reviews.duckdb      # (from Phase 1)
-│   └── labels/
-│       └── reference.parquet     # [+] answer key: large label + small label/confidence per row
-├── results/
-│   └── runs.csv                  # [+] append-only log: one row per run with all metrics
-├── src/
-│   ├── config.py, load_data.py, models.py   # (from Phase 1)
-│   ├── udf.py                    # [+] model -> DuckDB UDF wrappers with call counter + timer
-│   ├── metrics.py                # [+] precision / recall / F1 vs reference labels
-│   └── runner.py                 # [+] runs one config end to end and logs it to runs.csv
-├── scripts/
-│   ├── smoke_test.py             # (from Phase 1)
-│   └── make_reference_labels.py  # [+] one-time batched labeling of all rows by both models
-└── tests/
-    └── test_metrics.py           # [+] checks F1 math on tiny hand-made examples
+project/
+├── README.md, .gitignore, docs/      # (from Phase 1)
+└── code/
+    ├── pyproject.toml, uv.lock, requirements.txt   # (from Phase 1; `uv add pytest --dev`)
+    ├── configs/                      # [+] one YAML file per experiment, so runs are declared, not hard-coded
+    │   └── baseline.yaml             # [+] naive plan: model on every row, row-at-a-time
+    ├── data/
+    │   ├── raw/, reviews.duckdb      # (from Phase 1)
+    │   └── labels/
+    │       └── reference.parquet     # [+] answer key: large label + small label/confidence per row
+    ├── results/
+    │   └── runs.csv                  # [+] append-only log: one row per run with all metrics
+    ├── src/
+    │   ├── config.py, load_data.py, models.py   # (from Phase 1)
+    │   ├── udf.py                    # [+] model -> DuckDB UDF wrappers with call counter + timer
+    │   ├── metrics.py                # [+] precision / recall / F1 vs reference labels
+    │   └── runner.py                 # [+] runs one config end to end and logs it to runs.csv
+    ├── scripts/
+    │   ├── smoke_test.py             # (from Phase 1)
+    │   └── make_reference_labels.py  # [+] one-time batched labeling of all rows by both models
+    └── tests/
+        └── test_metrics.py           # [+] checks F1 math on tiny hand-made examples
 ```
 
 **`runs.csv` columns:** `run_id, timestamp, git_commit, query, config, n_rows, repeat, wall_s, model_s, small_calls, large_calls, cache_hits, batch_size, threshold, precision, recall, f1, gpu`
@@ -132,29 +143,31 @@ ml-predicates/
 **Done when:** all 8 combos are in `runs.csv`, the tests pass, and you can say which strategy gives the biggest gain. Expect batching to give the biggest single gain.
 
 ```
-ml-predicates/
-├── README.md, requirements.txt, .gitignore, docs/, data/   # (from earlier phases)
-├── configs/
-│   ├── baseline.yaml             # (from Phase 2)
-│   ├── ordering.yaml             # [+] cheap filter first, native UDF
-│   ├── caching.yaml              # [+] memoized UDF, logs cache hits
-│   ├── batching.yaml             # [+] Arrow UDF + GPU mini-batch size sweep
-│   └── combos.yaml               # [+] all 8 on/off combinations of the three strategies
-├── results/
-│   └── runs.csv                  # (grows: ~24+ new rows)
-├── src/
-│   ├── config.py, load_data.py, models.py, udf.py, metrics.py, runner.py   # (from earlier)
-│   └── strategies/
-│       ├── __init__.py           # [+] registry: strategy name -> function the runner calls
-│       ├── ordering.py           # [+] builds the SQL so the cheap filter runs before the UDF
-│       ├── caching.py            # [+] text -> label memo layer in front of any model
-│       └── batching.py           # [+] Arrow UDF that sends vectors to the GPU in mini-batches
-├── scripts/
-│   ├── smoke_test.py, make_reference_labels.py   # (from earlier)
-│   └── run_experiments.py        # [+] runs a list of configs × N repeats, writes to runs.csv
-└── tests/
-    ├── test_metrics.py           # (from Phase 2)
-    └── test_strategies.py        # [+] exact strategies must return exactly the baseline's ids
+project/
+├── README.md, .gitignore, docs/      # (from earlier phases)
+└── code/
+    ├── pyproject.toml, uv.lock, requirements.txt, data/   # (from earlier phases)
+    ├── configs/
+    │   ├── baseline.yaml             # (from Phase 2)
+    │   ├── ordering.yaml             # [+] cheap filter first, native UDF
+    │   ├── caching.yaml              # [+] memoized UDF, logs cache hits
+    │   ├── batching.yaml             # [+] Arrow UDF + GPU mini-batch size sweep
+    │   └── combos.yaml               # [+] all 8 on/off combinations of the three strategies
+    ├── results/
+    │   └── runs.csv                  # (grows: ~24+ new rows)
+    ├── src/
+    │   ├── config.py, load_data.py, models.py, udf.py, metrics.py, runner.py   # (from earlier)
+    │   └── strategies/
+    │       ├── __init__.py           # [+] registry: strategy name -> function the runner calls
+    │       ├── ordering.py           # [+] builds the SQL so the cheap filter runs before the UDF
+    │       ├── caching.py            # [+] text -> label memo layer in front of any model
+    │       └── batching.py           # [+] Arrow UDF that sends vectors to the GPU in mini-batches
+    ├── scripts/
+    │   ├── smoke_test.py, make_reference_labels.py   # (from earlier)
+    │   └── run_experiments.py        # [+] runs a list of configs × N repeats, writes to runs.csv
+    └── tests/
+        ├── test_metrics.py           # (from Phase 2)
+        └── test_strategies.py        # [+] exact strategies must return exactly the baseline's ids
 ```
 
 ---
@@ -188,26 +201,28 @@ ml-predicates/
 **Done when:** the threshold-sweep CSV and a measured cascade row exist, the planner picks a plan for Q1–Q3 with regret reported, and the selectivity-sweep rows are in `runs.csv`.
 
 ```
-ml-predicates/
-├── README.md, requirements.txt, .gitignore, docs/, data/, tests/   # (from earlier phases)
-├── configs/
-│   ├── baseline.yaml, ordering.yaml, caching.yaml, batching.yaml, combos.yaml   # (from earlier)
-│   ├── cascade.yaml              # [+] 3–4 real cascade runs at thresholds picked from the sweep
-│   ├── planner.yaml              # [+] sample fraction, target F1, candidate plans
-│   └── selectivity_sweep.yaml    # [+] Q1/Q2/Q3 × main strategies
-├── results/
-│   ├── runs.csv                  # (grows)
-│   ├── threshold_sweep.csv       # [+] offline replay: threshold -> large calls, precision, recall, F1
-│   └── planner_choices.csv       # [+] per query: estimated costs, chosen plan, true best, regret
-├── src/
-│   ├── (earlier files)           # config, load_data, models, udf, metrics, runner
-│   ├── planner.py                # [+] sample -> cost/selectivity estimates -> chosen plan
-│   └── strategies/
-│       ├── ordering.py, caching.py, batching.py   # (from Phase 3)
-│       └── cascade.py            # [+] small model first; low-confidence rows go to the large model
-└── scripts/
-    ├── (earlier scripts)         # smoke_test, make_reference_labels, run_experiments
-    └── sweep_thresholds.py       # [+] replays saved scores at many thresholds, no GPU needed
+project/
+├── README.md, .gitignore, docs/      # (from earlier phases)
+└── code/
+    ├── pyproject.toml, uv.lock, requirements.txt, data/, tests/   # (from earlier phases)
+    ├── configs/
+    │   ├── baseline.yaml, ordering.yaml, caching.yaml, batching.yaml, combos.yaml   # (from earlier)
+    │   ├── cascade.yaml              # [+] 3–4 real cascade runs at thresholds picked from the sweep
+    │   ├── planner.yaml              # [+] sample fraction, target F1, candidate plans
+    │   └── selectivity_sweep.yaml    # [+] Q1/Q2/Q3 × main strategies
+    ├── results/
+    │   ├── runs.csv                  # (grows)
+    │   ├── threshold_sweep.csv       # [+] offline replay: threshold -> large calls, precision, recall, F1
+    │   └── planner_choices.csv       # [+] per query: estimated costs, chosen plan, true best, regret
+    ├── src/
+    │   ├── (earlier files)           # config, load_data, models, udf, metrics, runner
+    │   ├── planner.py                # [+] sample -> cost/selectivity estimates -> chosen plan
+    │   └── strategies/
+    │       ├── ordering.py, caching.py, batching.py   # (from Phase 3)
+    │       └── cascade.py            # [+] small model first; low-confidence rows go to the large model
+    └── scripts/
+        ├── (earlier scripts)         # smoke_test, make_reference_labels, run_experiments
+        └── sweep_thresholds.py       # [+] replays saved scores at many thresholds, no GPU needed
 ```
 
 ---
@@ -235,18 +250,20 @@ ml-predicates/
 **Done when:** the report compiles, the figures regenerate from one command, and the repo passes the progress check.
 
 ```
-ml-predicates/
-├── README.md, requirements.txt, .gitignore, docs/, configs/, data/, src/, tests/   # (from earlier phases)
-├── results/
-│   ├── runs.csv, threshold_sweep.csv, planner_choices.csv   # (from earlier)
-│   └── figures/                  # [+] generated PNG/PDF figures, one per RQ (never edited by hand)
-├── scripts/
-│   ├── (earlier scripts)
-│   └── make_figures.py           # [+] results/*.csv -> results/figures/*, the only plotting code
+project/
+├── README.md, .gitignore, docs/      # (from earlier phases)
+├── code/
+│   ├── pyproject.toml, uv.lock, requirements.txt, configs/, data/, src/, tests/   # (from earlier phases)
+│   ├── results/
+│   │   ├── runs.csv, threshold_sweep.csv, planner_choices.csv   # (from earlier)
+│   │   └── figures/                  # [+] generated PNG/PDF figures, one per RQ (never edited by hand)
+│   └── scripts/
+│       ├── (earlier scripts)
+│       └── make_figures.py           # [+] results/*.csv -> results/figures/*, the only plotting code
 └── report/
-    ├── main.tex                  # [+] the final 10–15 page paper
-    ├── refs.bib                  # [+] BibTeX for every cited paper (from docs/REFERENCES.md)
-    └── figures/                  # [+] copies or links of results/figures used in the paper
+    ├── main.tex                      # [+] the final 10–15 page paper
+    ├── refs.bib                      # [+] BibTeX for every cited paper (from docs/REFERENCES.md)
+    └── figures/                      # [+] copies or links of code/results/figures used in the paper
 ```
 
 ---
@@ -265,7 +282,7 @@ con.execute("SELECT * FROM reviews WHERE rating >= ?", [4])   # parameters
 con.sql("""
   CREATE OR REPLACE TABLE reviews AS
   SELECT row_number() OVER () AS id, rating, title, text
-  FROM (SELECT * FROM read_json_auto('data/raw/file.jsonl.gz')
+  FROM (SELECT * FROM read_json_auto('data/raw/All_Beauty.jsonl.gz')
         WHERE text IS NOT NULL AND length(text) > 0)
   USING SAMPLE reservoir(100000 ROWS) REPEATABLE (42)
 """)

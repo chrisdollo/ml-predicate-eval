@@ -1,0 +1,19 @@
+# Python / uv
+code/.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.pytest_cache/
+
+# Data and generated artifacts (downloaded or rebuilt from scripts)
+code/data/
+*.duckdb
+*.duckdb.wal
+
+# Model caches
+.cache/
+huggingface/
+
+# OS / editor
+.DS_Store
+.vscode/
