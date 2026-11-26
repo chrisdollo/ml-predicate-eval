@@ -1,0 +1,22 @@
+PROGRESS LOG
+============
+
+2026-11-26: Phase 2 done, Phase 3 (0% done), ~25% of the whole project
+- Done since last check: Phases 1-2 verified by running them. reviews = 100,000
+  rows; smoke test passes (50 rows); reference.parquet has 100K ids with no
+  nulls; runs.csv has 3 baseline rows (median 820.6 s, F1 0.333) and the large
+  sanity run (F1 1.0); 6/6 tests pass; requirements.txt matches uv.lock.
+  PLAN.txt now includes the must-fix and optional items from Summary.md.
+- Findings: duplicate rate = 6.2% exact (93,775 distinct texts), 6.7% after
+  lower/trim, so caching can save at most ~6% of model calls. Rows passing the
+  cheap filter: Q1 20,718, Q2 71,216 (the expected call count for a pushdown plan).
+- Broken/missing: all Phase 2 code (src/, scripts/, tests/, configs/,
+  results/) is uncommitted, yet runs.csv records git_commit ca11016, which
+  doesn't contain that code. Baseline spread is 16% (691 vs 821 s) with only 3
+  runs. Phase 3 hasn't started, and the intermediate report (Nov 20) scope was
+  Phase 3.
+- Cleanup done: removed the unused BATCH_SIZE import in src/runner.py; deleted
+  .pytest_cache (it held iCloud " 2" duplicate files).
+- Next 3 actions: commit the current code; build caching + ordering
+  (EXPLAIN ANALYZE check); build the Arrow batching UDF with a transfer/infer
+  time split.

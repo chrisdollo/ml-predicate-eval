@@ -16,9 +16,9 @@ colorama==0.4.6 ; sys_platform == 'win32'
     #   typer
 contourpy==1.4.0
     # via matplotlib
-cuda-bindings==13.5.0 ; python_full_version < '3.15' and sys_platform == 'linux'
+cuda-bindings==13.5.0 ; sys_platform == 'linux'
     # via torch
-cuda-pathfinder==1.9.1 ; python_full_version < '3.15' and sys_platform == 'linux'
+cuda-pathfinder==1.9.1 ; sys_platform == 'linux'
     # via cuda-bindings
 cuda-toolkit==13.2.2 ; sys_platform == 'linux'
     # via torch
@@ -179,7 +179,7 @@ tqdm==4.70.1
     #   transformers
 transformers==5.24.0
     # via ml-predicates
-triton==3.9.0 ; python_full_version < '3.16' and sys_platform == 'linux'
+triton==3.9.0 ; sys_platform == 'linux'
     # via torch
 truststore==0.10.5 ; sys_platform != 'emscripten'
     # via

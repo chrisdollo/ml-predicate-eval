@@ -72,5 +72,5 @@ See `docs/REFERENCES.md` for the papers.
 ## 6. Repo map
 
 `README.md` and `docs/` sit at the root; all code and data live under `code/` (a uv project: `cd code && uv sync`, then `uv run ...`).
-See `docs/PLAN.md` for the phases and the folder layout after each phase.
-`docs/PROGRESS_CHECK_PROMPT.md` is a prompt to run in Claude Code to check progress and keep the repo clean.
+See `docs/PLAN.pdf` (source: `docs/PLAN.tex`) for the design choices, the phases and the folder layout after each phase.
+`docs/PROGRESS_CHECK_PROMPT.txt` is a prompt to run in Claude Code to check progress and keep the repo clean.

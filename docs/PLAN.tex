@@ -1,0 +1,637 @@
+% Project plan for the CMSC 724 project. Build: cd docs && latexmk -pdf PLAN.tex
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{url}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+
+% --- Helpers -----------------------------------------------------------------
+\newcommand{\done}{\item[$\boxtimes$]}          % finished task
+\newcommand{\todo}{\item[$\square$]}            % open task
+\newcommand{\mustfix}{\textbf{\textcolor{red!70!black}{[must fix]}}\ }
+\newcommand{\phasestatus}[1]{\hfill\textnormal{\small\textsc{#1}}}
+\newenvironment{tasks}{\begin{itemize}[leftmargin=1.6em,itemsep=2pt]}{\end{itemize}}
+\newenvironment{steps}{\begin{enumerate}[leftmargin=1.6em,itemsep=3pt]}{\end{enumerate}}
+\newcommand{\keyideas}{\paragraph{Key ideas}}
+\newcommand{\donewhen}{\paragraph{Done when}}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  columns=fullflexible,
+  keepspaces=true,
+  frame=single,
+  rulecolor=\color{black!25},
+  backgroundcolor=\color{black!3},
+  xleftmargin=0.5em, xrightmargin=0.5em,
+  aboveskip=6pt, belowskip=6pt,
+}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+
+\title{Optimizing SQL Queries That Call ML Models\\[2pt]\large Project Plan --- CMSC 724, Fall 2026}
+\date{Updated November 26, 2026 \quad$\cdot$\quad Final report due Monday, December 14, 2026}
+\author{}
+
+\begin{document}
+\maketitle
+\vspace{-2em}
+
+% =============================================================================
+\section{Project summary}\label{sec:summary}
+
+This project measures how much four execution strategies and a sample-based planner speed up SQL queries that
+call ML models, and how much agreement with a larger model each one costs, on stock DuckDB.
+
+\subsection{Motivation}
+
+SQL queries now call ML models as filters, and the plan the engine picks can decide whether a query takes
+minutes or hours.
+
+\begin{lstlisting}[language=SQL]
+SELECT id, text FROM reviews
+WHERE rating >= 4 AND sentiment(text) = 'NEGATIVE';
+\end{lstlisting}
+
+\begin{itemize}[itemsep=2pt]
+  \item \texttt{sentiment()} is a Python UDF that runs a neural network: milliseconds per row, about a million
+    times more than \texttt{rating >= 4}.
+  \item The optimizer sees the UDF as a black box with unknown \textbf{cost} and unknown \textbf{selectivity}
+    (the fraction of rows that pass), so it can call the model on every row.
+  \item Prior work proposes many fixes (ordering, caching, batching, cascades, sample-based planning), but each
+    was tested in a different system, on different data and hardware. Their gains cannot be compared
+    directly, and how they interact is rarely measured.
+\end{itemize}
+
+\subsection{Experimental setup}
+
+One stock engine, one dataset, one GPU: the same ML-filter queries run under each strategy and are measured the
+same way. Section~\ref{sec:design} explains each choice.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Component & Choice \\
+\midrule
+Engine & Stock DuckDB with Python UDFs (native and Arrow) \\
+Data & Amazon Reviews 2023 (McAuley Lab), All\_Beauty category, seeded 100K-row sample \\
+Small model & DistilBERT SST-2 sentiment \\
+Large model (reference labels) & SiEBERT (RoBERTa-large sentiment) \\
+Hardware & Apple MPS for development; UMD cluster GPU for the final numbers \\
+Metrics & Wall time, model time, small/large model calls, cache hits; precision/recall/F1 vs.\ large-model
+  labels, reported as ``agreement with the large model''; median of repeated runs \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Strategies compared}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lXl@{}}
+\toprule
+Strategy & Idea & Exact? \\
+\midrule
+Baseline & Model on every row, one row at a time & Yes \\
+Ordering & Cheap SQL filter before the model & Yes \\
+Caching & Never score the same text twice & Yes \\
+Batching & Arrow UDF sends vectors to the GPU in mini-batches & Yes \\
+Cascade & Small model keeps confident rows; uncertain rows go to the large model & No \\
+Planner & Estimate cost and selectivity on a 5\% sample, pick the cheapest plan meeting a target agreement &
+  Depends on pick \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Queries} Q1 \texttt{rating <= 2 AND neg} (correlated), Q2 \texttt{rating >= 4 AND neg}
+(anti-correlated), Q3 \texttt{neg} only (no cheap filter).
+
+\paragraph{Research questions}
+\begin{enumerate}[label=RQ\arabic*.,leftmargin=3em,itemsep=1pt]
+  \item How much does each strategy, alone and combined, cut runtime and model calls?
+  \item How does the cascade threshold trade speed for agreement?
+  \item Can a sample-based rule pick the best plan, and what is its regret?
+  \item How do results change with selectivity and correlation?
+\end{enumerate}
+
+\subsection{Compared work}
+
+The closest system is iPDB, which has no cascades and no sample-based planner. This project is an
+experimental comparison, not a new technique.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.27\linewidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+Work & What it covers & How this project differs \\
+\midrule
+\href{https://arxiv.org/abs/2601.16432}{iPDB (2026)} & DuckDB + LLMs: dedup, batching, predicate pull-up, F1
+  & Adds cascades and a sample planner; local encoders on GPU \\
+\href{https://arxiv.org/abs/2511.07663}{Cortex AISQL (2025)} & Production ordering + adaptive cascades
+  (Snowflake) & Open, stock engine; all strategies measured separately \\
+\href{https://www.microsoft.com/en-us/research/?p=451668}{Probabilistic Predicates (2018)},
+  \href{https://doi.org/10.14778/3749646.3749685}{LOTUS (2025)}, \href{https://arxiv.org/abs/2509.02896}{BARGAIN
+  (2025)} & Cascades with accuracy targets & Cascade measured alongside exact strategies \\
+\href{https://arxiv.org/abs/2505.14661}{Abacus (2025)}, \href{https://arxiv.org/pdf/2606.07923}{Larch (2026)}
+  & Sample-based cost/selectivity estimation & Simple planner tested for regret on correlated predicates \\
+\href{https://doi.org/10.1145/170035.170078}{Hellerstein \& Stonebraker (1993)},
+  \href{https://doi.org/10.1145/3725408}{Aero (2025)} & Predicate ordering by cost and selectivity & Measures
+  what modern DuckDB already does by itself \\
+\href{https://doi.org/10.1145/3514221.3526142}{EVA (2022)}, \href{https://www.github.com/AhoyDM4AI/IMBridge}{IMBridge
+  (2025)}, \href{https://arxiv.org/abs/2403.05821}{Liu et al.\ (2025)} & Caching/reuse and batching & Measures
+  their interaction with ordering \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Benchmarks in the same genre:} \href{https://arxiv.org/abs/2511.01716}{SemBench (2026)},
+\href{https://arxiv.org/abs/2611.23898}{Cascadeability study (2026)} (cascades only),
+\href{https://arxiv.org/abs/2603.08880}{OptBench (2026)} (DuckDB, other rewrites),
+\href{http://www.vldb.org/pvldb/vol18/p2804-foufoulas.pdf}{UDFBench (2025)} (general UDF behavior).
+
+\textbf{Contribution:} all four strategies plus a planner side by side in one engine; small local GPU models
+instead of LLM APIs; and how the strategies interact (caching vs.\ ordering, correlation vs.\ the independence
+assumption).
+
+% =============================================================================
+\section*{Status}
+
+\begin{tabularx}{\linewidth}{@{}clXrl@{}}
+\toprule
+Phase & & What & Time & Status \\
+\midrule
+1 & & Engine, data, two models & 4--6 h & \textbf{Done} \\
+2 & & Baseline + reference labels & 6--8 h & \textbf{Done} \\
+3 & & Exact strategies: ordering, caching, batching & 8--10 h & \\
+4 & & Approximate: cascade, planner, sweeps & 10--12 h & \\
+5 & & Figures + final report (due Dec 14) & 12--16 h & \\
+opt & & Extensions, only if time allows & --- & \\
+\bottomrule
+\end{tabularx}
+
+\subsection*{Must-fix items from the review}
+
+These changes answer the main review criticisms and are needed for the report to hold up. The last column is
+the step where each one is done.
+
+\begin{tabularx}{\linewidth}{@{}lXl@{}}
+\toprule
+& Item & Step \\
+\midrule
+$\square$ & Planner gets a real search space (model, batch, threshold, order) & P4.4 \\
+$\square$ & Interaction effects: ordering $\times$ batching & P3.6 \\
+$\square$ & Interaction effects: batching $\times$ cascade & P4.6 \\
+$\square$ & Independence error on Q1/Q2: $P(\text{rating})\cdot P(\text{neg})$ vs.\ joint & P4.5 \\
+$\square$ & Time breakdown: DuckDB$\to$Python transfer vs.\ GPU inference & P3.3 \\
+$\square$ & Verify every plan with call counter + \texttt{EXPLAIN ANALYZE} & P3.1 \\
+$\boxtimes$ & Duplicate rate checked first (6.2\%; caching saves at most $\sim$6\%) & P3.2 \\
+$\square$ & Rename F1 $\to$ ``agreement with the large model'' & P5.2 \\
+$\square$ & Final timing on UMD cluster, 1 warm-up + 5 runs, median + IQR & P5.0 \\
+\bottomrule
+\end{tabularx}
+
+% =============================================================================
+\section{Design choices}\label{sec:design}
+
+Why this engine, these models and this dataset. These paragraphs are written so they can be adapted for the
+Method/Setup section of the report.
+
+\subsection{Engine: stock DuckDB with Python UDFs}
+
+\begin{itemize}[itemsep=2pt]
+  \item \textbf{Same engine as related work.} iPDB (the closest prior system) and OptBench are both built on
+    DuckDB, so results are directly comparable.
+  \item \textbf{A real, unmodified optimizer.} DuckDB already pushes cheap filters ahead of a UDF on its own.
+    We measure what a stock engine does, not one tuned to make our strategies look good; that it reorders
+    filters by itself is a finding in its own right.
+  \item \textbf{Both kinds of UDF we need.} A native UDF receives one row per call (the baseline); an Arrow
+    UDF receives a vector of up to 2,048 rows, which makes GPU batching possible without changing the engine.
+  \item \textbf{Runs inside Python.} No server: the model, the SQL and the timers share one process, so call
+    counts and timings are easy to measure.
+  \item \textbf{Limitation.} The optimizer cannot be changed, so ordering and the planner rewrite SQL from
+    outside the engine. This goes in Threats to Validity.
+\end{itemize}
+
+\subsection{Models: DistilBERT SST-2 (small) and SiEBERT (large)}
+
+\begin{itemize}[itemsep=2pt]
+  \item \textbf{A cascade needs a fast model and a slow, accurate one that make the same decision.} Both
+    output positive/negative sentiment, so their labels compare directly.
+  \item \textbf{A cost gap of about 4$\times$:} about 8~ms vs.\ 30~ms per row, row at a time. Large enough for
+    a cascade to pay off, small enough that the large model stays usable.
+  \item \textbf{They disagree on about 12\% of rows} (87.7\% agreement), so the cascade threshold has
+    something to trade off.
+  \item \textbf{Small enough to run locally on a GPU.} Prior work (iPDB, LOTUS, Cortex) used LLM APIs. Local
+    models give repeatable timing, no per-call cost, and real GPU batching. This is part of the contribution.
+  \item \textbf{Standard, well-known models} on Hugging Face, so the choice is easy to defend.
+  \item \textbf{Limitation.} The large model's labels serve as ``truth'', so the metric is \emph{agreement}
+    with the large model, not accuracy. The optional shared-errors check tests whether this inflates cascade
+    results.
+\end{itemize}
+
+\subsection{Data: Amazon Reviews 2023, All\_Beauty, 100K-row sample}
+
+\begin{itemize}[itemsep=2pt]
+  \item \textbf{A cheap and an expensive predicate on the same row.} Rating is a free numeric column;
+    sentiment needs the model. Queries Q1--Q3 depend on this pairing.
+  \item \textbf{Rating and sentiment are naturally correlated}, which tests the optimizer's independence
+    assumption on real data: Q1 (correlated) and Q2 (anti-correlated).
+  \item \textbf{Real, messy text:} varied lengths, some duplicates, HTML such as \verb|<br />|. Closer to real
+    workloads than a clean benchmark like SST-2.
+  \item \textbf{Manageable size.} All\_Beauty has 701,528 reviews. The seeded 100K sample labels in 51 minutes
+    with both models and keeps a full baseline run at about 14 minutes; every run uses the same rows.
+  \item \textbf{Public and widely cited} (McAuley Lab), so results can be reproduced.
+  \item \textbf{Limitation.} One dataset and one task. Low duplication (6.2\%) means caching barely helps
+    here; that is a property of this dataset, not of caching.
+\end{itemize}
+
+% =============================================================================
+\section{Layout and setup}
+
+\begin{itemize}[itemsep=2pt]
+  \item Root: \path{README.md}, \path{docs/}, \path{.gitignore}, and \path{report/} (Phase 5).
+  \item Everything else lives in \path{code/}; all paths below are relative to it. Run commands from there
+    with \texttt{uv run \dots}
+  \item Environment: \texttt{cd code \&\& uv sync} (Python 3.12, versions pinned in \path{uv.lock}).
+  \item Colab: \texttt{pip install -r requirements.txt}. After any \texttt{uv add}, regenerate it with
+\begin{lstlisting}
+uv export --no-hashes --no-dev --no-emit-project -o requirements.txt
+\end{lstlisting}
+  \item \textbf{Hardware.} Development and Phase 2--4 runs are on the Mac (Apple MPS). Final numbers in the
+    report come from the UMD cluster (Phase 5, step 0), including a rerun of the baseline there, so every
+    speedup is measured against a baseline on the same hardware.
+  \item \textbf{iCloud.} The project sits in iCloud-synced \path{~/Documents}. So iCloud cannot evict them,
+    \path{code/.venv} and \path{code/data} are symlinks to \path{.venv.nosync} and \path{data.nosync}
+    (iCloud ignores \path{*.nosync}). Python's bytecode cache is redirected into \path{.venv.nosync/pycache}
+    by \path{_pycache_outside_icloud.pth} in site-packages. To recreate the venv:
+\begin{lstlisting}
+uv venv .venv.nosync --python 3.12 && ln -s .venv.nosync .venv && uv sync
+\end{lstlisting}
+    then add that \path{.pth} file back. If a command hangs, look for evicted files with
+    \texttt{find . -flags +dataless}.
+\end{itemize}
+
+% =============================================================================
+\section{Phase 1: engine, data, two models \phasestatus{Done}}
+
+\textbf{Goal:} SQL in DuckDB calls a sentiment model on a real review table.
+
+\begin{tasks}
+  \done uv project: duckdb 2.0.1, torch 2.15, transformers 5.24, pyarrow, pandas, scikit-learn, pyyaml,
+    matplotlib.
+  \done Data: \path{data/raw/All_Beauty.jsonl.gz} (Amazon Reviews 2023: 701,528 reviews, 94~MB).
+  \done \path{src/load_data.py}: builds the 100K-row table \texttt{reviews(id, rating, title, text)} in
+    \path{data/reviews.duckdb}. Drops empty texts and samples by seeded hash, so the sample is identical on
+    every run.
+  \done \path{src/models.py}: \texttt{predict\_small(texts)} $\to$ (labels, confs) and
+    \texttt{predict\_large(texts)} $\to$ labels. Truncation at 256 tokens; device chosen as cuda, then mps,
+    then cpu.
+  \done \path{scripts/smoke_test.py}: native UDF on 100 rows, with the call count checked.
+\end{tasks}
+
+\textbf{Result:} \texttt{reviews} has 100,000 rows (15\% 1-star, 60\% 5-star). The smoke test passes with 100
+rows, 100 calls and about 1~s on MPS.
+
+\begin{lstlisting}
+uv run python -m src.load_data        # build reviews.duckdb (~2 s)
+uv run python scripts/smoke_test.py   # --n 100
+\end{lstlisting}
+
+\textbf{Notes for later:} texts contain HTML such as \verb|<br />|, which may need cleaning. The large model
+($\sim$1.4~GB) downloads on first use.
+
+% =============================================================================
+\section{Phase 2: baseline and reference labels \phasestatus{Done}}
+
+\textbf{Goal:} a measurement harness, baseline numbers, and a saved answer key.
+
+\begin{tasks}
+  \done \path{scripts/make_reference_labels.py}: runs both models once, batched (texts sorted by length to
+    cut padding), over ids $1..n$. Writes \path{data/labels/reference.parquet} with columns \texttt{id}, \texttt{large\_label},
+    \texttt{small\_label}, \texttt{small\_conf}.
+  \done \path{src/udf.py}: \texttt{ModelUDF} wraps the small or large model as a native UDF that counts calls
+    and time spent (with a GPU sync and a \texttt{warm\_up()}).
+  \done \path{src/metrics.py}: \texttt{prf1(returned, truth)} and \texttt{true\_ids()}, which builds the truth
+    set from the reference labels.
+  \done \path{runner.ipynb} (was \path{src/runner.py}; moved to a notebook on Nov 26, one section per phase):
+    expands a config (base + variants), runs each variant \texttt{repeats} times, and appends one row per run
+    to \path{results/runs.csv}. Plans: \emph{naive} (LIMIT trick, model on every row) and \emph{pushdown}
+    (plain \texttt{WHERE}). \texttt{FULL\_RUN = False} (default) runs quick checks on 1,000 rows, unlogged.
+  \done \path{configs/baseline.yaml}: Q2 (\texttt{rating >= 4 AND NEGATIVE}), naive plan, small model on 100K
+    rows $\times$3, plus a large-model sanity check on 2K rows.
+  \done \path{tests/test_metrics.py}: 6 tests, including a check against sklearn.
+  \done Queries Q1--Q3 are defined once, in \path{src/config.py}.
+\end{tasks}
+
+\subsection*{Checked at 1,000 rows on MPS}
+\begin{itemize}[itemsep=1pt]
+  \item Naive plan: 1,000 calls for 1,000 rows (the LIMIT trick works).
+  \item Pushdown plan: 717 calls = rows with \texttt{rating >= 4} (DuckDB pushes the filter down).
+  \item Large model as the predicate: F1 = 1.0.
+  \item Small model on Q2: F1 = 0.34 (it calls many 4--5 star reviews negative).
+  \item Speed, row at a time: small $\sim$9.5~ms/row, large $\sim$30~ms/row.
+\end{itemize}
+
+\subsection*{Full runs (Nov 23, Apple MPS)}
+
+\textbf{Reference labels}, all 100K rows: 51 minutes
+(\path{uv run python scripts/make_reference_labels.py}). The large model labels 72.0\% positive and 28.0\%
+negative; the two models agree on 87.7\% of rows.
+
+\textbf{Baseline}, Q2, naive plan, small model, 100K rows (\path{runner.ipynb}, section 2.4,
+\texttt{FULL\_RUN = True}):
+
+\begin{center}
+\begin{tabular}{@{}crrrrrr@{}}
+\toprule
+Run & Wall time & Model calls & Returned & Precision & Recall & F1 \\
+\midrule
+1 & 691 s & 100,000 & 9,932 & 0.216 & 0.734 & 0.333 \\
+2 & 821 s & 100,000 & 9,932 & 0.216 & 0.734 & 0.333 \\
+3 & 821 s & 100,000 & 9,932 & 0.216 & 0.734 & 0.333 \\
+\midrule
+\multicolumn{7}{@{}l}{Median 820.6 s (8.2 ms/row); model time is $>$99.9\% of wall time.} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Sanity check, large model, 2K rows: F1 = 1.0 (30~ms/row, row at a time).
+
+\paragraph{Notes}
+\begin{itemize}[itemsep=1pt]
+  \item Run 1 was 16\% faster than runs 2--3, probably the Mac throttling under sustained load. Report the
+    median, and list it as timing noise in the report.
+  \item The small model is poor on Q2: it returns 4$\times$ more ``negative'' 4--5 star reviews than the large
+    model. This is the motivating case for the Phase 4 cascade.
+\end{itemize}
+
+\textbf{Quick local check (no logging):} run all cells of \path{runner.ipynb} with \texttt{FULL\_RUN = False},
+then \texttt{uv run pytest}.
+
+\keyideas
+\begin{itemize}[itemsep=1pt]
+  \item The ``truth'' is the large model's labels, not human labels.
+  \item \texttt{EXPLAIN} doesn't show UDF cost, so the counter and timer are the only way to see what ran.
+  \item GPU timing: sync before stopping the clock, and warm up before timing.
+  \item Dev runs: every config 3 times, report the median. Final runs (Phase 5): 1 warm-up + 5 runs on the
+    UMD cluster, report median and IQR.
+  \item Ids were assigned in random order, so ids $1..n$ are themselves a random sample. Dev runs can use a
+    small \texttt{n\_rows} with the same reference file.
+\end{itemize}
+
+\donewhen \path{reference.parquet} covers all 100K ids, \path{runs.csv} has 3 baseline rows, and F1 = 1.0
+when the large model is the predicate. \textbf{Met.}
+
+\paragraph{\texttt{runs.csv} columns}
+\begin{lstlisting}
+run_id, timestamp, git_commit, query, config, variant, model, plan, n_rows,
+repeat, wall_s, model_s, small_calls, large_calls, cache_hits, batch_size,
+threshold, n_returned, precision, recall, f1, gpu
+\end{lstlisting}
+
+\paragraph{Layout after Phase 2}
+\begin{lstlisting}
+code/
+|-- pyproject.toml, uv.lock, .python-version, requirements.txt
+|-- runner.ipynb   experiment runner, one section per phase
+|-- configs/       baseline.yaml
+|-- data/          (git-ignored) raw/, reviews.duckdb, labels/reference.parquet
+|-- results/       runs.csv
+|-- src/           config.py, load_data.py, models.py, udf.py, metrics.py
+|-- scripts/       smoke_test.py, make_reference_labels.py, try_models.py
+`-- tests/         test_metrics.py
+\end{lstlisting}
+
+% =============================================================================
+\section{Phase 3: exact strategies (same answer, faster)}
+
+\begin{steps}
+  \item \textbf{Ordering} (\path{src/strategies/ordering.py}): model first vs.\ cheap filter first. DuckDB
+    already pushes the cheap filter first, so the naive plan must be forced with a LIMIT subquery (a
+    \texttt{MATERIALIZED} CTE does not work).\\
+    \mustfix Verify \emph{every} plan two ways: the call counter and \texttt{EXPLAIN ANALYZE} (save the plan
+    text to \path{results/plans/}). State in the report that stock DuckDB already reorders filters by itself.
+  \item \textbf{Caching} (\path{caching.py}): a text $\to$ label memo.\\
+    \mustfix Duplicate rate measured: 93,775 distinct texts of 100,000, i.e.\ 6.2\% duplicates (6.7\% after
+    lowercase/trim). Caching can save at most $\sim$6\% of calls; frame it as limited by duplication.
+  \item \textbf{Batching} (\path{batching.py}): an Arrow UDF that receives up to 2,048 rows per call and runs
+    GPU mini-batches of 32/64/128.\\
+    \mustfix Split the time breakdown: time DuckDB$\to$Python transfer (Arrow \texttt{to\_pylist} +
+    tokenization) separately from GPU inference, so the batching gain is not just an artifact of DuckDB's
+    vector size. Add columns \texttt{transfer\_s} and \texttt{infer\_s} to \path{runs.csv}
+    (\texttt{model\_s = transfer\_s + infer\_s}).
+  \item \path{configs/ordering.yaml}, \path{caching.yaml}, \path{batching.yaml}, \path{combos.yaml}: all 8
+    on/off combinations, 3 runs each, run from the Phase 3 section of \path{runner.ipynb}.
+  \item \path{tests/test_strategies.py}: each strategy returns exactly the baseline's ids on a 2K-row sample.
+  \item \mustfix \textbf{Interaction: ordering $\times$ batching.} Filtering first can leave DuckDB vectors too
+    small to fill a GPU mini-batch. Log the actual rows per UDF call (mean/min) and compare batched speedup
+    with and without the cheap filter on Q1 vs.\ Q2 (different filter selectivities).
+\end{steps}
+
+Expected model calls with the cheap filter first: Q1 20,718; Q2 71,216; Q3 100,000.
+
+\keyideas
+\begin{itemize}[itemsep=1pt]
+  \item Hellerstein rank: order predicates by $\text{cost} / (1 - \text{selectivity})$.
+  \item \texttt{LIMIT} blocks filter pushdown, because filtering before the limit would change which rows it
+    keeps.
+  \item Caching only helps as much as the duplicate rate allows.
+  \item Batching amortizes per-call GPU overhead, so expect it to give the biggest gain.
+\end{itemize}
+
+\donewhen all 8 combos are in \path{runs.csv}, the tests pass, the biggest win is identified, every plan is
+verified with \texttt{EXPLAIN ANALYZE}, and \path{runs.csv} has the transfer/inference split and batch-fill
+sizes.
+
+% =============================================================================
+\section{Phase 4: approximate strategies}
+
+\begin{steps}
+  \item \textbf{Cascade} (\path{src/strategies/cascade.py}): if the small model's confidence is $\ge t$, keep
+    its label; otherwise ask the large model.
+  \item \textbf{Offline sweep} (\path{scripts/sweep_thresholds.py}): replay about 50 thresholds from
+    \path{reference.parquet} without a GPU, and write \path{results/threshold_sweep.csv}.
+  \item Run 3--4 thresholds for real to check that they match the replay.
+  \item \textbf{Planner} (\path{src/planner.py}):
+    \begin{itemize}[itemsep=1pt]
+      \item On a 5\% sample, estimate cost, selectivity, duplicate rate and uncertain fraction.
+      \item \mustfix Give it a real search space, not just the cascade threshold:
+        \begin{center}
+        \begin{tabular}{@{}ll@{}}
+          \toprule
+          Dimension & Options \\
+          \midrule
+          Model & small / large / cascade \\
+          Batch & off / 32 / 64 / 128 \\
+          Threshold & cascade $t$ (only when model = cascade) \\
+          Order & model first / cheap filter first \\
+          \bottomrule
+        \end{tabular}
+        \end{center}
+      \item Objective: cheapest plan with agreement $\ge$ target (default 0.95), \emph{or} best agreement
+        within a time budget. Support both modes.
+      \item Report regret = chosen time / best time, in \path{results/planner_choices.csv}.
+    \end{itemize}
+  \item \textbf{Selectivity sweep} (\path{configs/selectivity_sweep.yaml}): run the main strategies on three
+    queries:
+    \begin{center}
+    \begin{tabular}{@{}lll@{}}
+      \toprule
+      Query & Predicate & Relationship \\
+      \midrule
+      Q1 & \texttt{rating <= 2 AND neg} & correlated \\
+      Q2 & \texttt{rating >= 4 AND neg} & anti-correlated \\
+      Q3 & \texttt{neg} only & no cheap filter \\
+      \bottomrule
+    \end{tabular}
+    \end{center}
+    \mustfix \textbf{Independence error:} for Q1 and Q2, compare the estimate $P(\text{rating}) \cdot
+    P(\text{neg})$ with the measured joint selectivity (from \path{reference.parquet}). Then run the planner
+    once with the independence estimate and once with the sampled joint, and show whether the independence
+    estimate makes it pick a different (worse) plan. Write \path{results/independence.csv}.
+  \item \mustfix \textbf{Interaction: batching $\times$ cascade.} The cascade splits rows into confident and
+    uncertain groups, so the large model sees smaller batches. Log large-model batch sizes and compare cascade
+    speedup with batching on vs.\ off.
+\end{steps}
+
+\keyideas
+\begin{itemize}[itemsep=1pt]
+  \item Small models can be confidently wrong.
+  \item The calls-vs-agreement curve is the main result for RQ2.
+  \item Rough cost model, with $N$ rows, filter selectivity $s$, duplicate rate $d$, uncertain fraction $u$:
+    \[
+      \text{time} \approx \frac{N \cdot s \cdot (1-d) \cdot (c_{\text{small}} + u \cdot c_{\text{large}})}
+                               {\text{batch speedup}}
+    \]
+  \item Rating and sentiment are correlated, which breaks the optimizer's independence assumption.
+\end{itemize}
+
+\donewhen the sweep CSV and a real cascade run exist, the planner has chosen Q1--Q3 over the full search space
+with regret reported, the selectivity rows are in \path{runs.csv}, \path{independence.csv} exists, and the
+batching $\times$ cascade numbers exist.
+
+% =============================================================================
+\section{Phase 5: figures and report}
+
+\begin{steps}
+  \setcounter{enumi}{-1}
+  \item \mustfix \textbf{Final timing on the UMD cluster:} rerun the baseline and every final config there with
+    1 warm-up run (not logged) + 5 timed runs. Report median and IQR. Add a warm-up flag and IQR handling in
+    \path{runner.ipynb}, and record the host in the \texttt{gpu} column. Mac numbers stay as dev results only.
+  \item \path{scripts/make_figures.py} reads only \path{results/*.csv} and writes one figure per RQ to
+    \path{results/figures/}:
+    \begin{itemize}[itemsep=1pt]
+      \item RQ1: speedup bars (with IQR error bars), plus the transfer vs.\ inference time breakdown
+      \item RQ2: calls vs.\ agreement
+      \item RQ3: regret table, plus independence estimate vs.\ measured joint
+      \item RQ4: speedup per query
+      \item Interaction plots: ordering $\times$ batching, batching $\times$ cascade
+    \end{itemize}
+  \item \path{report/} (at the root) holds \path{main.tex} and \path{refs.bib}.
+    \begin{itemize}[itemsep=1pt]
+      \item Sections: Intro, Background, Related Work, Method, Setup, Results (one per RQ), Threats to
+        Validity, Conclusion. Section~\ref{sec:design} of this plan feeds Method/Setup.
+      \item \mustfix Never say ``accuracy'' or plain ``F1'': call it ``agreement with the large model''
+        everywhere (text, tables, axis labels).
+      \item Threats to cover: the reference labels are a model (agreement, not accuracy), one dataset, one
+        GPU, timing noise, optimizer not modifiable.
+    \end{itemize}
+  \item Run \path{docs/PROGRESS_CHECK_PROMPT.txt} and fix what it flags.
+  \item Make sure every number in the report traces to \path{results/}.
+\end{steps}
+
+\donewhen the report compiles, the figures regenerate with one command, the final numbers come from the UMD
+cluster (median + IQR of 5), and the progress check is clean.
+
+% =============================================================================
+\section{Optional: if time allows}
+
+Only after all must-fix items are done. Ordered from most to least likely to fit before December 14.
+
+\subsection*{Possible}
+\begin{tasks}
+  \todo \textbf{Length split:} bucket results by review length (short vs.\ long, e.g.\ by median token count)
+    to test sensitivity to sequence length. Cheap: reuse existing runs, add a length column and group by it.
+  \todo \textbf{Shared errors:} check whether DistilBERT and SiEBERT are wrong on the same rows (needs a small
+    human-checked sample, or a third model as tiebreaker). If they fail together, cascade agreement is
+    inflated $\to$ threats section.
+  \todo \textbf{Medium model:} add a mid-size sentiment model as a third planner option (small / medium /
+    large / cascade). Needs its own column in \path{reference.parquet}.
+  \todo \textbf{Scale:} 100K $\to$ 1M rows (\path{load_data.py} $n$; reference labels $\sim$8.5~h on MPS,
+    better on the cluster).
+\end{tasks}
+
+\subsection*{Most likely no time}
+\begin{tasks}
+  \todo A second predicate (toxicity or spam) or a second dataset.
+  \todo A skewed or multi-query workload built so caching pays off (e.g.\ repeated product descriptions).
+  \todo Human-labeled ground truth instead of the large model's labels.
+  \todo Head-to-head runs against iPDB or LOTUS.
+\end{tasks}
+
+% =============================================================================
+\section{Cheat sheet}
+
+\subsection*{DuckDB 2.x}
+\begin{lstlisting}[language=Python]
+con = duckdb.connect("data/reviews.duckdb", read_only=True)
+con.execute("SELECT count(*) FROM reviews").fetchall()[0][0]
+df = con.sql("SELECT * FROM reviews LIMIT 5").df()
+print(con.sql("EXPLAIN ANALYZE SELECT ...").fetchall()[0][1])
+\end{lstlisting}
+
+Gotchas:
+\begin{itemize}[itemsep=1pt]
+  \item Relations have no \texttt{fetchone()}.
+  \item After \texttt{con.execute(...).fetchone()} the connection stays busy, so use \texttt{fetchall()}.
+  \item \texttt{USING SAMPLE ... REPEATABLE} is only deterministic single-threaded; \path{load_data.py}
+    samples by seeded hash instead.
+  \item In Jupyter without ipywidgets, DuckDB starts with the progress bar off and refuses
+    \texttt{SET enable\_progress\_bar}; only set it when it is on.
+\end{itemize}
+
+\subsection*{UDFs}
+\begin{lstlisting}[language=Python]
+# native: one call per row
+con.create_function("sentiment", lambda t: predict_small([t])[0][0],
+                    ["VARCHAR"], "VARCHAR")
+
+# arrow: one call per vector (up to 2048 rows)
+def sent_arrow(texts: pa.Array) -> pa.Array:
+    return pa.array(predict_small(texts.to_pylist())[0])
+con.create_function("sentiment_b", sent_arrow, ["VARCHAR"], "VARCHAR",
+                    type="arrow")
+
+con.remove_function("sentiment")   # before re-registering
+\end{lstlisting}
+
+\subsection*{Forcing filter order}
+\begin{lstlisting}[language=SQL]
+-- naive: model on every row (huge LIMIT blocks pushdown)
+SELECT id FROM (SELECT id, rating, sentiment(text) AS s
+                FROM reviews LIMIT 1000000000)
+WHERE rating >= 4 AND s = 'NEGATIVE';
+
+-- ordered: DuckDB pushes the cheap filter first by itself
+SELECT id FROM reviews WHERE rating >= 4 AND sentiment(text) = 'NEGATIVE';
+\end{lstlisting}
+Always confirm with the call counter.
+
+\subsection*{Timing, metrics, logging}
+\begin{lstlisting}[language=Python]
+torch.cuda.synchronize(); t0 = time.perf_counter(); ...; torch.cuda.synchronize()
+p, r, f1, _ = precision_recall_fscore_support(y_true, y_pred, average="binary")
+pd.DataFrame([row]).to_csv("results/runs.csv", mode="a",
+                           header=not os.path.exists(path), index=False)
+\end{lstlisting}
+
+\end{document}

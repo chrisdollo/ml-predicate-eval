@@ -1,0 +1,20 @@
+# Baseline: the naive plan. Native UDF (one row per call) on EVERY row, forced with the
+# LIMIT subquery so DuckDB can't apply the cheap filter first.
+# Run: runner.ipynb, Phase 2 section (set FULL_RUN = True for the full-size run)
+
+base:
+  query: Q2          # rating >= 4 AND sentiment(text) = 'NEGATIVE'
+  plan: naive
+  n_rows: 100000
+  repeats: 3
+
+variants:
+  - name: baseline_small
+    model: small
+
+  # Sanity check, not a timing result: the large model graded against its own labels
+  # must give F1 = 1.0. A small n_rows is enough and keeps it fast.
+  - name: sanity_large
+    model: large
+    n_rows: 2000
+    repeats: 1

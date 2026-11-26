@@ -1,0 +1,5 @@
+run_id,timestamp,git_commit,query,config,variant,model,plan,n_rows,repeat,wall_s,model_s,small_calls,large_calls,cache_hits,batch_size,threshold,n_returned,precision,recall,f1,gpu
+f501aa36,2026-11-24T03:12:24+00:00,ca11016,Q2,baseline,baseline_small,small,naive,100000,1,691.448,691.2235,100000,0,0,1,,9932,0.215667,0.734316,0.333411,mps-arm64
+6479f82b,2026-11-24T03:26:05+00:00,ca11016,Q2,baseline,baseline_small,small,naive,100000,2,820.6556,820.2708,100000,0,0,1,,9932,0.215667,0.734316,0.333411,mps-arm64
+36c14e8f,2026-11-24T03:39:46+00:00,ca11016,Q2,baseline,baseline_small,small,naive,100000,3,820.6395,820.3247,100000,0,0,1,,9932,0.215667,0.734316,0.333411,mps-arm64
+69945521,2026-11-24T03:41:04+00:00,ca11016,Q2,baseline,sanity_large,large,naive,2000,1,74.8642,74.8565,0,2000,0,1,,46,1.0,1.0,1.0,mps-arm64

@@ -1,12 +1,15 @@
+# iCloud-excluded real folders (.nosync) and the symlinks that point to them
+*.nosync
+code/.venv
+code/data
+
 # Python / uv
-code/.venv/
 __pycache__/
 *.pyc
 .ipynb_checkpoints/
 .pytest_cache/
 
 # Data and generated artifacts (downloaded or rebuilt from scripts)
-code/data/
 *.duckdb
 *.duckdb.wal
 
@@ -17,3 +20,11 @@ huggingface/
 # OS / editor
 .DS_Store
 .vscode/
+
+# LaTeX build files (docs/PLAN.tex -> PLAN.pdf)
+*.aux
+*.log
+*.fls
+*.fdb_latexmk
+*.out
+*.synctex.gz
